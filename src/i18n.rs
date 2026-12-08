@@ -40,11 +40,35 @@ pub fn settings_path() -> PathBuf {
         });
     base.join("ubruckhaus-wlan-monitor/maprisma-settings.json")
 }
+/// The parsed settings file, read and parsed again only after it changed (stat stamp):
+/// `tr` asks for the language on every call, `read_pref` on every look check.
+#[derive(Default)]
+struct SettingsCache {
+    seen: Option<(PathBuf, crate::stamp::Stamp)>,
+    value: Option<Value>,
+    reads: usize,
+}
+impl SettingsCache {
+    fn with<T>(&mut self, path: &std::path::Path, f: impl FnOnce(Option<&Value>) -> T) -> T {
+        let now = crate::stamp::stamp(path);
+        let fresh = matches!(&self.seen, Some((p, s)) if p == path && *s == now);
+        if !fresh {
+            self.value = now.and_then(|_| {
+                self.reads += 1;
+                std::fs::read(path).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+            });
+            self.seen = Some((path.to_path_buf(), now));
+        }
+        f(self.value.as_ref())
+    }
+}
+static SETTINGS: LazyLock<std::sync::Mutex<SettingsCache>> = LazyLock::new(Default::default);
+fn with_settings<T>(f: impl FnOnce(Option<&Value>) -> T) -> T {
+    let path = settings_path();
+    SETTINGS.lock().unwrap_or_else(|e| e.into_inner()).with(&path, f)
+}
 pub fn setting() -> String {
-    std::fs::read(settings_path())
-        .ok()
-        .and_then(|s| serde_json::from_slice::<Value>(&s).ok())
-        .and_then(|v| v["language"].as_str().map(str::to_owned))
+    with_settings(|v| v.and_then(|v| v["language"].as_str().map(str::to_owned)))
         .filter(|s| s == "auto" || LANGUAGES.iter().any(|(c, _)| c == s))
         .unwrap_or_else(|| "auto".into())
 }
@@ -69,10 +93,7 @@ pub fn save_language(code: &str) -> std::io::Result<()> {
 }
 /// One interface setting from maprisma-settings.json (language, screenshot_key, corners).
 pub fn read_pref(key: &str) -> Option<Value> {
-    std::fs::read(settings_path())
-        .ok()
-        .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
-        .and_then(|v| v.get(key).cloned())
+    with_settings(|v| v.and_then(|v| v.get(key).cloned()))
 }
 /// Sets (Some) or removes (None) one setting; the other keys stay as they are.
 pub fn write_pref(key: &str, setting: Option<Value>) -> std::io::Result<()> {
@@ -168,6 +189,26 @@ pub fn choices() -> Vec<(String, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn settings_parsed_again_only_after_a_change() {
+        let dir = std::env::temp_dir().join(format!("wlan-settings-cache-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("maprisma-settings.json");
+        let mut cache = SettingsCache::default();
+        let lang = |c: &mut SettingsCache| c.with(&path, |v| v.and_then(|v| v["language"].as_str().map(str::to_owned)));
+        assert_eq!(lang(&mut cache), None);
+        std::fs::write(&path, r#"{"language":"de"}"#).unwrap();
+        for _ in 0..3 {
+            assert_eq!(lang(&mut cache).as_deref(), Some("de"));
+        }
+        assert_eq!(cache.reads, 1);
+        let tmp = dir.join("maprisma-settings.json.tmp");
+        std::fs::write(&tmp, r#"{"language":"fr"}"#).unwrap();
+        std::fs::rename(&tmp, &path).unwrap();
+        assert_eq!(lang(&mut cache).as_deref(), Some("fr"));
+        assert_eq!(cache.reads, 2);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
     #[test]
     fn overrides_and_plural_forms() {
         assert_eq!(resolve("de", "fr"), "de");

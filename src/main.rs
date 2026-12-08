@@ -25,7 +25,6 @@ use maprisma_wlan_monitor::skin::{
 use std::collections::HashMap;
 use std::process::Stdio;
 use std::sync::LazyLock;
-use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use cosmic::app::{Core, Task};
@@ -1210,6 +1209,8 @@ enum Message {
     Pulse,
     Tick,
     WindowTick,
+    CloseWindow,
+    LookRefreshed(bool),
     SetPage(Page),
     Rescan,
     SetTrusted(bool),
@@ -4850,9 +4851,26 @@ impl<const WINDOW_MODE: bool> cosmic::Application for Monitor<WINDOW_MODE> {
                 .push(rectangle_tracker_subscription(0).map(|update| Message::Rectangle(update.1)));
         }
         if self.window_mode {
+            // Fast only while a resize waits to be saved; otherwise just the look check
+            // (look::refresh_task does work at most every 5 s).
+            let every = if self.resize.waiting() { 250 } else { 1000 };
             subscriptions.push(
-                cosmic::iced::time::every(Duration::from_millis(250)).map(|_| Message::WindowTick),
+                cosmic::iced::time::every(Duration::from_millis(every)).map(|_| Message::WindowTick),
             );
+            // The tray's D-Bus Close, delivered as soon as it is set.
+            subscriptions.push(Subscription::run_with("wlan-window-close", |_| {
+                stream::channel(1, |mut output: mpsc::Sender<Message>| async move {
+                    let mut rx = CLOSE_WINDOW.subscribe();
+                    loop {
+                        if *rx.borrow_and_update() {
+                            let _ = output.send(Message::CloseWindow).await;
+                        }
+                        if rx.changed().await.is_err() {
+                            break;
+                        }
+                    }
+                })
+            }));
         }
         // F12 (no modifiers) in the popup or window; Esc closes the innermost thing (esc_step).
         subscriptions.push(cosmic::iced::event::listen_with(
@@ -5174,17 +5192,20 @@ impl<const WINDOW_MODE: bool> cosmic::Application for Monitor<WINDOW_MODE> {
                 self.wifi_scanning = false;
             }
             Message::Pulse => self.pulse_dim = !self.pulse_dim,
+            Message::CloseWindow => {
+                self.save_size(true);
+                return cosmic::iced::exit();
+            }
             Message::WindowTick => {
-                if CLOSE_WINDOW.load(Ordering::Relaxed) {
-                    self.save_size(true);
-                    return cosmic::iced::exit();
-                }
                 if self.resize.waiting() {
                     self.save_size(false);
                 }
-                // The desktop's colours and corners (Maprisma Theme can change them any time);
-                // look::refresh re-reads at most every 5 s.
-                if look::refresh() {
+                // The desktop's colours and corners (Maprisma Theme can change them any time):
+                // checked off the UI thread when due (at most every 5 s), see LookRefreshed.
+                return look::refresh_task(Message::LookRefreshed);
+            }
+            Message::LookRefreshed(changed) => {
+                if changed {
                     self.rebuild_cached_theme();
                     return self.apply_window_theme();
                 }

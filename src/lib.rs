@@ -1,5 +1,5 @@
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::LazyLock;
 pub const APP_NAME: &str = "Maprisma WLAN Monitor";
 pub const ICON: &str = "io.github.ubruckhaus.CosmicMaprismaWlanMonitor-symbolic";
 /// The radar without sweep and dot while not connected (installed under this name).
@@ -13,12 +13,14 @@ pub fn icon_for(connected: bool) -> &'static str {
     if connected { ICON_ACTIVE } else { ICON_OFF }
 }
 pub const WINDOW_BUS: &str = "io.github.ubruckhaus.CosmicMaprismaWlanMonitor.Window";
-pub static CLOSE_WINDOW: AtomicBool = AtomicBool::new(false);
+/// Set by the tray's D-Bus `Close`; the window follows it by subscription (no polling).
+pub static CLOSE_WINDOW: LazyLock<tokio::sync::watch::Sender<bool>> =
+    LazyLock::new(|| tokio::sync::watch::channel(false).0);
 pub struct WindowControl;
 #[zbus::interface(name = "io.github.ubruckhaus.CosmicMaprismaWlanMonitor.Window")]
 impl WindowControl {
     fn close(&self) {
-        CLOSE_WINDOW.store(true, Ordering::Relaxed);
+        CLOSE_WINDOW.send_replace(true);
     }
 }
 
@@ -50,6 +52,7 @@ pub fn mcp_script_path() -> Option<PathBuf> {
 pub mod i18n;
 pub mod netmon;
 pub mod skin;
+pub mod stamp;
 
 #[cfg(test)]
 mod icon_tests {
