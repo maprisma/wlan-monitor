@@ -24,5 +24,4 @@ Icon=io.github.ubruckhaus.CosmicMaprismaWlanMonitor-symbolic
 NoDisplay=true
 X-CosmicApplet=true
 X-HostWaylandDisplay=true
-X-CosmicHoverPopup=Auto
 X-OverflowPriority=10

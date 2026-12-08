@@ -161,6 +161,26 @@ async fn close_running_window(bus: &str) {
     }
 }
 
+/// Toggles the resizable standalone `--window` instance from the COSMIC panel icon.
+fn toggle_window() {
+    let exe = std::env::current_exe()
+        .ok()
+        .filter(|p| p.exists())
+        .or_else(|| std::env::args_os().next().map(std::path::PathBuf::from));
+    let Some(exe) = exe else { return };
+    if let Ok(mut child) = std::process::Command::new(exe)
+        .arg("--window")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+    {
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
+    }
+}
+
 fn main() -> cosmic::iced::Result {
     if std::env::args().any(|arg| arg == "--mcp") {
         if let Some(script) = maprisma_wlan_monitor::mcp_script_path() {
@@ -5197,49 +5217,7 @@ impl<const WINDOW_MODE: bool> cosmic::Application for Monitor<WINDOW_MODE> {
                     self.popup_closed();
                     return Task::batch([self.shot_popup_closed(), destroy_popup(popup)]);
                 }
-                self.send("open");
-                self.sync_netmon_mode();
-                if self.page == Page::Setup {
-                    self.wifi_scanning = true;
-                    self.send_json(json!({"cmd": "wifi_scan", "rescan": false}));
-                }
-                let focus = if matches!(self.shot, shot::Phase::Note { .. }) {
-                    text_input::focus(NOTE_ID.clone())
-                } else {
-                    Task::none()
-                };
-                return Task::batch([
-                    cosmic::surface::surface_task(cosmic::surface::action::app_popup(
-                        |_| Default::default(),
-                        |app: &mut Self| {
-                            let id = window::Id::unique();
-                            app.popup = Some(id);
-                            let mut settings = app.core.applet.get_popup_settings(
-                                app.core.main_window_id().unwrap(),
-                                id,
-                                None,
-                                None,
-                                None,
-                            );
-                            let Rectangle {
-                                x,
-                                y,
-                                width,
-                                height,
-                            } = app.rectangle;
-                            settings.positioner.anchor_rect = Rectangle::<i32> {
-                                x: x.max(1.0) as i32,
-                                y: y.max(1.0) as i32,
-                                width: width.max(1.0) as i32,
-                                height: height.max(1.0) as i32,
-                            };
-                            settings.positioner.size = None;
-                            settings
-                        },
-                        None,
-                    )),
-                    focus,
-                ]);
+                toggle_window();
             }
             Message::Rescan => {
                 if !self.rescan_pending {
