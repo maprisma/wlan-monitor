@@ -302,9 +302,13 @@ fn spawn_collector() -> Option<tokio::process::Child> {
     command.spawn().ok()
 }
 
-/// The parts of a collector snapshot the tooltip shows, in the shape `read_status` prints
-/// (`None`: not a snapshot, e.g. an error line).
+/// The parts of a collector snapshot the tooltip shows, in the shape `read_status` prints.
+/// An error line (the collector failed this round but keeps running) shows "Status
+/// unavailable", as a failed read did before; other lines are `None`.
 fn snapshot_status(snapshot: &serde_json::Value) -> Option<serde_json::Value> {
+    if snapshot.get("error").is_some() && snapshot.get("active").is_none() {
+        return Some(serde_json::json!({ "message": "Status unavailable" }));
+    }
     let active = snapshot.get("active")?.as_bool()?;
     let mut status = serde_json::json!({ "active": active });
     if active && let Some(link) = snapshot["link"].as_object() {
@@ -321,7 +325,11 @@ fn snapshot_status(snapshot: &serde_json::Value) -> Option<serde_json::Value> {
 }
 
 /// Forwards the tooltip data of each collector snapshot, only when it changed.
-fn forward_snapshots(stdout: tokio::process::ChildStdout, status: mpsc::Sender<serde_json::Value>) {
+fn forward_snapshots(
+    stdout: tokio::process::ChildStdout,
+    status: mpsc::Sender<serde_json::Value>,
+    reported: Arc<std::sync::atomic::AtomicBool>,
+) {
     use tokio::io::AsyncBufReadExt;
     tokio::spawn(async move {
         let mut lines = tokio::io::BufReader::new(stdout).lines();
@@ -335,6 +343,7 @@ fn forward_snapshots(stdout: tokio::process::ChildStdout, status: mpsc::Sender<s
             else {
                 continue;
             };
+            reported.store(true, std::sync::atomic::Ordering::Relaxed);
             if last.as_ref() != Some(&current) {
                 last = Some(current.clone());
                 if status.send(current).await.is_err() {
@@ -366,6 +375,18 @@ async fn background_collector(connection: Connection, status: mpsc::Sender<serde
         }
     };
     let mut window_open = window.owner().await.is_some();
+    // The collector's first snapshot can take several seconds (a sweep on trusted
+    // networks): one quick read meanwhile, dropped if the collector was faster.
+    let reported = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    if !window_open {
+        let (status, reported) = (status.clone(), reported.clone());
+        tokio::spawn(async move {
+            let first = read_status().await;
+            if !reported.load(std::sync::atomic::Ordering::Relaxed) {
+                let _ = status.send(first).await;
+            }
+        });
+    }
     let mut child: Option<tokio::process::Child> = None;
     let mut restart_at = tokio::time::Instant::now();
     let mut fallback = tokio::time::interval(Duration::from_secs(10));
@@ -375,7 +396,7 @@ async fn background_collector(connection: Connection, status: mpsc::Sender<serde
             CollectorStep::Start if tokio::time::Instant::now() >= restart_at => {
                 child = spawn_collector();
                 match child.as_mut().and_then(|c| c.stdout.take()) {
-                    Some(stdout) => forward_snapshots(stdout, status.clone()),
+                    Some(stdout) => forward_snapshots(stdout, status.clone(), reported.clone()),
                     None => restart_at = tokio::time::Instant::now() + RESTART,
                 }
             }
@@ -638,7 +659,10 @@ mod tests {
         assert_eq!(status_text(&wired).0, "eth0");
         let off = snapshot_status(&json!({"active": false, "link": null})).unwrap();
         assert_eq!(status_text(&off), (tr("Not connected").into(), false));
-        assert!(snapshot_status(&json!({"error": "boom"})).is_none());
+        // A collector that keeps failing must not leave the old status up.
+        let failed = snapshot_status(&json!({"error": "boom"})).expect("error lines count");
+        assert_eq!(status_text(&failed), (tr("Status unavailable").into(), false));
+        assert!(snapshot_status(&json!({"event": "progress"})).is_none());
         assert_eq!(status_text(&json!({"message": "Status unavailable"})).0, tr("Status unavailable"));
     }
     #[tokio::test]

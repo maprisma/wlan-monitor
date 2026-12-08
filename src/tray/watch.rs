@@ -15,6 +15,8 @@ pub struct NameWatch {
     dbus: DBusProxy<'static>,
     name: &'static str,
     changes: Option<zbus::fdo::NameOwnerChangedStream>,
+    /// The owner last seen, so the polling fallback reports only real changes.
+    last: Option<String>,
 }
 
 impl NameWatch {
@@ -25,11 +27,24 @@ impl NameWatch {
             .receive_name_owner_changed_with_args(&[(0, name)])
             .await
             .ok();
-        Ok(Self { dbus, name, changes })
+        Ok(Self { dbus, name, changes, last: None })
     }
 
-    /// The current owner's unique name.
-    pub async fn owner(&self) -> Option<String> {
+    /// As if the signal stream could not be set up: the polling fallback.
+    #[cfg(test)]
+    fn without_signals(mut self) -> Self {
+        self.changes = None;
+        self
+    }
+
+    /// The current owner's unique name (asks the bus).
+    pub async fn owner(&mut self) -> Option<String> {
+        let owner = self.query().await;
+        self.last = owner.clone();
+        owner
+    }
+
+    async fn query(&self) -> Option<String> {
         let name = self.name.try_into().ok()?;
         self.dbus
             .get_name_owner(name)
@@ -46,13 +61,21 @@ impl NameWatch {
                 if let Ok(args) = signal.args()
                     && args.name().as_str() == self.name
                 {
-                    return args.new_owner().as_ref().map(|owner| owner.to_string());
+                    let owner = args.new_owner().as_ref().map(|owner| owner.to_string());
+                    self.last = owner.clone();
+                    return owner;
                 }
             }
             self.changes = None; // stream ended: poll from now on
         }
-        tokio::time::sleep(RETRY).await;
-        self.owner().await
+        loop {
+            tokio::time::sleep(RETRY).await;
+            let owner = self.query().await;
+            if owner != self.last {
+                self.last = owner.clone();
+                return owner;
+            }
+        }
     }
 }
 
@@ -75,12 +98,16 @@ async fn register(connection: &Connection, owner: &str, item: &str) -> bool {
 /// Registers `item` with the StatusNotifierWatcher now and again whenever a watcher appears
 /// (Plasma started after us, panel/shell restarts). A failed registration is retried.
 pub async fn keep_registered(connection: Connection, item: &'static str) {
-    let mut watch = loop {
+    let watch = loop {
         match NameWatch::new(&connection, WATCHER).await {
             Ok(watch) => break watch,
             Err(_) => tokio::time::sleep(RETRY).await,
         }
     };
+    register_loop(connection, watch, item).await;
+}
+
+async fn register_loop(connection: Connection, mut watch: NameWatch, item: &'static str) {
     let mut owner = watch.owner().await;
     let mut registered: Option<String> = None;
     loop {
@@ -93,9 +120,10 @@ pub async fn keep_registered(connection: Connection, item: &'static str) {
             }
         }
         owner = if should_register(owner.as_deref(), registered.as_deref()) {
+            // Retry: ask the bus again, the owner that refused may be gone by now.
             tokio::select! {
                 next = watch.next() => next,
-                _ = tokio::time::sleep(RETRY) => owner,
+                _ = tokio::time::sleep(RETRY) => watch.owner().await,
             }
         } else {
             watch.next().await
@@ -103,11 +131,14 @@ pub async fn keep_registered(connection: Connection, item: &'static str) {
     }
 }
 
-/// Remembers a file's modification time; `changed` is true only after the file changed
-/// (appeared, vanished or was written).
+/// Device, inode, size and modification time (ns) of a file; `None` while it is missing.
+type Stamp = Option<(u64, u64, u64, SystemTime)>;
+
+/// Remembers a file's stamp; `changed` is true only after the file changed (appeared,
+/// vanished, was written or replaced, also within one clock tick).
 pub struct FileStamp {
     path: PathBuf,
-    stamp: Option<SystemTime>,
+    stamp: Stamp,
 }
 
 impl FileStamp {
@@ -116,8 +147,10 @@ impl FileStamp {
         let stamp = Self::read(&path);
         Self { path, stamp }
     }
-    fn read(path: &std::path::Path) -> Option<SystemTime> {
-        std::fs::metadata(path).and_then(|m| m.modified()).ok()
+    fn read(path: &std::path::Path) -> Stamp {
+        use std::os::unix::fs::MetadataExt;
+        let meta = std::fs::metadata(path).ok()?;
+        Some((meta.dev(), meta.ino(), meta.size(), meta.modified().ok()?))
     }
     pub fn changed(&mut self) -> bool {
         let stamp = Self::read(&self.path);
@@ -196,25 +229,99 @@ mod tests {
         false
     }
 
+    /// A private dbus-daemon, ended when dropped (also when a test fails).
+    struct Bus(std::process::Child);
+    impl Drop for Bus {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    fn private_bus() -> Option<(Bus, String)> {
+        let mut daemon = std::process::Command::new("dbus-daemon")
+            .args(["--session", "--nofork", "--print-address"])
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .ok()?;
+        let stdout = daemon.stdout.take();
+        let bus = Bus(daemon);
+        let mut address = String::new();
+        std::io::BufRead::read_line(&mut std::io::BufReader::new(stdout?), &mut address).ok()?;
+        Some((bus, address.trim().to_string()))
+    }
+
+    async fn plain(address: &str) -> Connection {
+        zbus::connection::Builder::address(address).unwrap().build().await.unwrap()
+    }
+
+    /// Polling fallback: a watcher name whose owner dies before the registration (here one
+    /// that never answers it) must not keep the tray retrying that dead owner for good.
+    #[tokio::test(flavor = "current_thread")]
+    async fn fallback_registers_with_the_next_watcher() {
+        let Some((_bus, address)) = private_bus() else { return };
+        let dead = plain(&address).await;
+        dead.request_name(WATCHER).await.unwrap();
+        let tray = plain(&address).await;
+        let watch = NameWatch::new(&tray, WATCHER).await.unwrap().without_signals();
+        let task = tokio::spawn(register_loop(tray, watch, "test.Tray"));
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        dead.close().await.unwrap();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let _watcher = start_watcher(&address, seen.clone()).await;
+        let mut ok = false;
+        for _ in 0..80 {
+            if !seen.lock().unwrap().is_empty() {
+                ok = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        task.abort();
+        assert!(ok, "never registered with the new watcher");
+    }
+
+    /// Polling fallback: `next` returns only when the owner really changed.
+    #[tokio::test(flavor = "current_thread")]
+    async fn fallback_next_waits_for_a_change() {
+        let Some((_bus, address)) = private_bus() else { return };
+        let me = plain(&address).await;
+        let mut watch = NameWatch::new(&me, "test.Window").await.unwrap().without_signals();
+        assert_eq!(watch.owner().await, None);
+        let quiet = tokio::time::timeout(Duration::from_secs(5), watch.next()).await;
+        assert!(quiet.is_err(), "woke up without a change: {quiet:?}");
+        let window = plain(&address).await;
+        window.request_name("test.Window").await.unwrap();
+        let owner = tokio::time::timeout(Duration::from_secs(5), watch.next()).await;
+        assert_eq!(owner.unwrap(), window.unique_name().map(|n| n.to_string()));
+    }
+
+    #[test]
+    fn file_stamp_sees_a_replacement_with_the_same_mtime() {
+        let dir = std::env::temp_dir().join(format!("tray-stamp-same-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("settings.json");
+        std::fs::write(&file, "{}").unwrap();
+        let mut stamp = FileStamp::new(&file);
+        let modified = std::fs::metadata(&file).unwrap().modified().unwrap();
+        // Atomic save within the same clock tick: new inode and size, same mtime.
+        let temp = dir.join("settings.json.tmp");
+        std::fs::write(&temp, "{\"language\":\"de\"}").unwrap();
+        std::fs::File::options().write(true).open(&temp).unwrap().set_modified(modified).unwrap();
+        std::fs::rename(&temp, &file).unwrap();
+        let changed = stamp.changed();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(changed, "same-mtime replacement missed");
+    }
+
     /// Against a private bus: registers with a running watcher, and again after the watcher
     /// is restarted (panel restart), without polling.
     #[tokio::test(flavor = "current_thread")]
     async fn re_registers_when_the_watcher_comes_back() {
-        let Ok(mut daemon) = std::process::Command::new("dbus-daemon")
-            .args(["--session", "--nofork", "--print-address"])
-            .stdout(std::process::Stdio::piped())
-            .spawn()
-        else {
+        let Some((_bus, address)) = private_bus() else {
             eprintln!("dbus-daemon not available: skipped");
             return;
         };
-        let mut address = String::new();
-        std::io::BufRead::read_line(
-            &mut std::io::BufReader::new(daemon.stdout.take().unwrap()),
-            &mut address,
-        )
-        .unwrap();
-        let address = address.trim().to_string();
         let seen = Arc::new(Mutex::new(Vec::new()));
         let watcher = start_watcher(&address, seen.clone()).await;
         let tray = zbus::connection::Builder::address(address.as_str())
@@ -231,7 +338,5 @@ mod tests {
         assert!(wait_for(&seen, 2).await, "registration after restart");
         assert_eq!(*seen.lock().unwrap(), vec!["test.Tray", "test.Tray"]);
         task.abort();
-        let _ = daemon.kill();
-        let _ = daemon.wait();
     }
 }
