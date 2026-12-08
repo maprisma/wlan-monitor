@@ -376,17 +376,10 @@ async fn background_collector(connection: Connection, status: mpsc::Sender<serde
     };
     let mut window_open = window.owner().await.is_some();
     // The collector's first snapshot can take several seconds (a sweep on trusted
-    // networks): one quick read meanwhile, dropped if the collector was faster.
+    // networks): one quick read meanwhile, only when the first collector really started
+    // (otherwise the fallback reads at once), dropped if anything else reported first.
     let reported = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    if !window_open {
-        let (status, reported) = (status.clone(), reported.clone());
-        tokio::spawn(async move {
-            let first = read_status().await;
-            if !reported.load(std::sync::atomic::Ordering::Relaxed) {
-                let _ = status.send(first).await;
-            }
-        });
-    }
+    let mut quick_read = true;
     let mut child: Option<tokio::process::Child> = None;
     let mut restart_at = tokio::time::Instant::now();
     let mut fallback = tokio::time::interval(Duration::from_secs(10));
@@ -396,7 +389,18 @@ async fn background_collector(connection: Connection, status: mpsc::Sender<serde
             CollectorStep::Start if tokio::time::Instant::now() >= restart_at => {
                 child = spawn_collector();
                 match child.as_mut().and_then(|c| c.stdout.take()) {
-                    Some(stdout) => forward_snapshots(stdout, status.clone(), reported.clone()),
+                    Some(stdout) => {
+                        forward_snapshots(stdout, status.clone(), reported.clone());
+                        if std::mem::take(&mut quick_read) {
+                            let (status, reported) = (status.clone(), reported.clone());
+                            tokio::spawn(async move {
+                                let first = read_status().await;
+                                if !reported.load(std::sync::atomic::Ordering::Relaxed) {
+                                    let _ = status.send(first).await;
+                                }
+                            });
+                        }
+                    }
                     None => restart_at = tokio::time::Instant::now() + RESTART,
                 }
             }
@@ -416,7 +420,9 @@ async fn background_collector(connection: Connection, status: mpsc::Sender<serde
             }
             _ = tokio::time::sleep_until(restart_at), if idle && !window_open => {}
             _ = fallback.tick(), if idle => {
-                if status.send(read_status().await).await.is_err() {
+                let current = read_status().await;
+                reported.store(true, std::sync::atomic::Ordering::Relaxed);
+                if status.send(current).await.is_err() {
                     return;
                 }
             }

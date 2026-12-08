@@ -9,6 +9,9 @@ pub const WATCHER: &str = "org.kde.StatusNotifierWatcher";
 /// Pace of the fallback poll (only used if the signal stream cannot be set up or ends) and of
 /// retrying a failed registration.
 const RETRY: Duration = Duration::from_secs(2);
+/// Longest wait for a watcher to answer RegisterStatusNotifierItem (session connections
+/// have no method timeout of their own).
+const REGISTER_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Follows the owner of one well-known bus name.
 pub struct NameWatch {
@@ -115,8 +118,18 @@ async fn register_loop(connection: Connection, mut watch: NameWatch, item: &'sta
             registered = None;
         } else if should_register(owner.as_deref(), registered.as_deref()) {
             let current = owner.clone().unwrap_or_default();
-            if register(&connection, &current, item).await {
-                registered = Some(current);
+            // A watcher that never answers (stalled, or lost its name but kept its connection)
+            // must not hold us: give up after REGISTER_TIMEOUT, or at once when the owner changes.
+            tokio::select! {
+                done = tokio::time::timeout(REGISTER_TIMEOUT, register(&connection, &current, item)) => {
+                    if done == Ok(true) {
+                        registered = Some(current);
+                    }
+                }
+                next = watch.next() => {
+                    owner = next;
+                    continue;
+                }
             }
         }
         owner = if should_register(owner.as_deref(), registered.as_deref()) {
@@ -312,6 +325,39 @@ mod tests {
         let changed = stamp.changed();
         std::fs::remove_dir_all(&dir).unwrap();
         assert!(changed, "same-mtime replacement missed");
+    }
+
+    struct StalledWatcher;
+    #[zbus::interface(name = "org.kde.StatusNotifierWatcher")]
+    impl StalledWatcher {
+        async fn register_status_notifier_item(&self, _item: String) {
+            std::future::pending::<()>().await
+        }
+    }
+
+    /// A watcher that never answers and then loses its name (its connection stays) must not
+    /// keep the tray from registering with the one that replaces it.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_stalled_watcher_does_not_block_its_replacement() {
+        let Some((_bus, address)) = private_bus() else { return };
+        let stalled = zbus::connection::Builder::address(address.as_str())
+            .unwrap()
+            .serve_at("/StatusNotifierWatcher", StalledWatcher)
+            .unwrap()
+            .name(WATCHER)
+            .unwrap()
+            .build()
+            .await
+            .unwrap();
+        let tray = plain(&address).await;
+        let task = tokio::spawn(keep_registered(tray, "test.Tray"));
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        stalled.release_name(WATCHER).await.unwrap();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let _watcher = start_watcher(&address, seen.clone()).await;
+        let ok = wait_for(&seen, 1).await; // 2 s
+        task.abort();
+        assert!(ok, "still waiting for the stalled watcher");
     }
 
     /// Against a private bus: registers with a running watcher, and again after the watcher
