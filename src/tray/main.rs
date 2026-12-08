@@ -1,5 +1,6 @@
 use maprisma_wlan_monitor::i18n::{self, tr};
 mod model;
+mod watch;
 use maprisma_kit::present;
 use maprisma_wlan_monitor::{APP_NAME, ICON, WINDOW_BUS, icon_for, script_path};
 use model::Action;
@@ -11,6 +12,7 @@ use zbus::{
     zvariant::{OwnedObjectPath, OwnedValue, Value as Variant},
 };
 
+const TRAY_NAME: &str = "io.github.ubruckhaus.CosmicMaprismaWlanMonitor.Tray";
 type Props = HashMap<String, OwnedValue>;
 type Layout = (i32, Props, Vec<OwnedValue>);
 type Pixmaps = Vec<(i32, i32, Vec<u8>)>;
@@ -277,15 +279,17 @@ fn collector_step(window_open: bool, running: bool) -> CollectorStep {
     }
 }
 
+/// The collector with its snapshots on a pipe: they feed the tooltip, so no extra Python
+/// process is needed for it while the collector runs.
 fn spawn_collector() -> Option<tokio::process::Child> {
     let script = script_path("wlan-monitor.py")?;
     let mut command = tokio::process::Command::new("python3");
     command
         .arg("-I")
         .arg(script)
-        // No commands: it stays in its "panel closed" pace; its snapshots aren't needed here.
+        // No commands: it stays in its "panel closed" pace.
         .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
         .kill_on_drop(true);
     // Ends with the tray, also when the tray is killed.
@@ -298,40 +302,122 @@ fn spawn_collector() -> Option<tokio::process::Child> {
     command.spawn().ok()
 }
 
-async fn background_collector(connection: Connection) {
-    let mut child: Option<tokio::process::Child> = None;
-    loop {
-        if let Some(running) = child.as_mut()
-            && !matches!(running.try_wait(), Ok(None))
-        {
-            child = None; // it ended: started again below
+/// The parts of a collector snapshot the tooltip shows, in the shape `read_status` prints
+/// (`None`: not a snapshot, e.g. an error line).
+fn snapshot_status(snapshot: &serde_json::Value) -> Option<serde_json::Value> {
+    let active = snapshot.get("active")?.as_bool()?;
+    let mut status = serde_json::json!({ "active": active });
+    if active && let Some(link) = snapshot["link"].as_object() {
+        let field = |key: &str| link.get(key).cloned().unwrap_or_default();
+        status["iface"] = field("iface");
+        // The collector names a wired link "Ethernet"; the tooltip shows its interface.
+        if link.get("is_wireless").and_then(serde_json::Value::as_bool) == Some(true) {
+            status["ssid"] = field("ssid");
+            status["quality"] = field("quality");
         }
-        let window_open = match zbus::fdo::DBusProxy::new(&connection).await {
-            Ok(dbus) => match WINDOW_BUS.try_into() {
-                Ok(name) => dbus.get_name_owner(name).await.is_ok(),
-                Err(_) => false,
-            },
-            Err(_) => false,
-        };
+        status["vpn"] = field("vpn");
+    }
+    Some(status)
+}
+
+/// Forwards the tooltip data of each collector snapshot, only when it changed.
+fn forward_snapshots(stdout: tokio::process::ChildStdout, status: mpsc::Sender<serde_json::Value>) {
+    use tokio::io::AsyncBufReadExt;
+    tokio::spawn(async move {
+        let mut lines = tokio::io::BufReader::new(stdout).lines();
+        let mut last = None;
+        // Always drained, so the collector never blocks on a full pipe.
+        while let Ok(Some(line)) = lines.next_line().await {
+            let Some(current) = serde_json::from_str::<serde_json::Value>(&line)
+                .ok()
+                .as_ref()
+                .and_then(snapshot_status)
+            else {
+                continue;
+            };
+            if last.as_ref() != Some(&current) {
+                last = Some(current.clone());
+                if status.send(current).await.is_err() {
+                    break;
+                }
+            }
+        }
+    });
+}
+
+async fn child_exit(child: &mut Option<tokio::process::Child>) {
+    match child {
+        Some(running) => {
+            let _ = running.wait().await;
+        }
+        None => std::future::pending().await,
+    }
+}
+
+/// Runs the collector while no window is open and feeds the tooltip from it. Without a
+/// running collector (window open, collector missing or failing) the tooltip is read the
+/// old way every 10 s. The window is followed by bus signals, not polled.
+async fn background_collector(connection: Connection, status: mpsc::Sender<serde_json::Value>) {
+    const RESTART: Duration = Duration::from_secs(3);
+    let mut window = loop {
+        match watch::NameWatch::new(&connection, WINDOW_BUS).await {
+            Ok(window) => break window,
+            Err(_) => tokio::time::sleep(RESTART).await,
+        }
+    };
+    let mut window_open = window.owner().await.is_some();
+    let mut child: Option<tokio::process::Child> = None;
+    let mut restart_at = tokio::time::Instant::now();
+    let mut fallback = tokio::time::interval(Duration::from_secs(10));
+    fallback.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
         match collector_step(window_open, child.is_some()) {
-            CollectorStep::Start => child = spawn_collector(),
+            CollectorStep::Start if tokio::time::Instant::now() >= restart_at => {
+                child = spawn_collector();
+                match child.as_mut().and_then(|c| c.stdout.take()) {
+                    Some(stdout) => forward_snapshots(stdout, status.clone()),
+                    None => restart_at = tokio::time::Instant::now() + RESTART,
+                }
+            }
             CollectorStep::Stop => {
                 if let Some(mut running) = child.take() {
                     let _ = running.kill().await;
                 }
             }
-            CollectorStep::Keep => {}
+            _ => {}
         }
-        tokio::time::sleep(Duration::from_secs(3)).await;
+        let idle = child.is_none();
+        tokio::select! {
+            owner = window.next() => window_open = owner.is_some(),
+            _ = child_exit(&mut child) => {
+                child = None; // it ended: started again after a pause
+                restart_at = tokio::time::Instant::now() + RESTART;
+            }
+            _ = tokio::time::sleep_until(restart_at), if idle && !window_open => {}
+            _ = fallback.tick(), if idle => {
+                if status.send(read_status().await).await.is_err() {
+                    return;
+                }
+            }
+        }
+    }
+}
+
+/// Tooltip text and whether a link is up, from collector data or a fixed message.
+fn status_text(status: &serde_json::Value) -> (String, bool) {
+    match status["message"].as_str() {
+        Some("Collector not installed") => (tr("Collector not installed").into(), false),
+        Some(_) => (tr("Status unavailable").into(), false),
+        None => (model::tooltip(status), status["active"].as_bool() == Some(true)),
     }
 }
 
 // Read only the collector's interface/signal/VPN helpers for the tooltip. Never construct its
 // Monitor or run --once here: discovery runs in background_collector (or the open window).
-/// The tooltip and whether a network link is up.
-async fn read_status() -> (String, bool) {
+/// Tooltip data while the tray's collector does not run.
+async fn read_status() -> serde_json::Value {
     let Some(script) = script_path("wlan-monitor.py") else {
-        return (tr("Collector not installed").into(), false);
+        return serde_json::json!({ "message": "Collector not installed" });
     };
     let code = r#"import importlib.util,json,sys
 spec=importlib.util.spec_from_file_location('wlan',sys.argv[1])
@@ -352,9 +438,8 @@ print(json.dumps(d))
         .kill_on_drop(true);
     match tokio::time::timeout(Duration::from_secs(8), command.output()).await {
         Ok(Ok(output)) if output.status.success() => serde_json::from_slice::<serde_json::Value>(&output.stdout)
-            .map(|v| (model::tooltip(&v), v["active"].as_bool() == Some(true)))
-            .unwrap_or_else(|_| (tr("Status unavailable").into(), false)),
-        _ => (tr("Status unavailable").into(), false),
+            .unwrap_or_else(|_| serde_json::json!({ "message": "Status unavailable" })),
+        _ => serde_json::json!({ "message": "Status unavailable" }),
     }
 }
 /// A window this tray started is still running (it may not have claimed its name yet).
@@ -401,7 +486,7 @@ async fn window_action(
     }
     Ok(())
 }
-#[tokio::main]
+#[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let initial = State {
         tooltip: tr("Checking connection…").into(),
@@ -432,7 +517,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // queue the name request and keep running).
     match connection
         .request_name_with_flags(
-            "io.github.ubruckhaus.CosmicMaprismaWlanMonitor.Tray",
+            TRAY_NAME,
             zbus::fdo::RequestNameFlags::DoNotQueue.into(),
         )
         .await
@@ -441,74 +526,49 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Err(zbus::Error::NameTaken) => return Ok(()),
         Err(error) => return Err(error.into()),
     }
-    // Checking the unique owner also handles Plasma starting after us and watcher restarts.
-    let watcher_connection = connection.clone();
-    tokio::spawn(async move {
-        let mut registered = String::new();
-        loop {
-            let dbus = zbus::fdo::DBusProxy::new(&watcher_connection).await;
-            let owner = match dbus {
-                Ok(p) => p
-                    .get_name_owner("org.kde.StatusNotifierWatcher".try_into().unwrap())
-                    .await
-                    .ok()
-                    .map(|s| s.to_string())
-                    .unwrap_or_default(),
-                Err(_) => String::new(),
-            };
-            if owner.is_empty() {
-                registered.clear();
-            } else if owner != registered {
-                if let Ok(proxy) = zbus::Proxy::new(
-                    &watcher_connection,
-                    owner.as_str(),
-                    "/StatusNotifierWatcher",
-                    "org.kde.StatusNotifierWatcher",
-                )
-                .await
-                {
-                    if proxy
-                        .call::<_, _, ()>(
-                            "RegisterStatusNotifierItem",
-                            &("io.github.ubruckhaus.CosmicMaprismaWlanMonitor.Tray",),
-                        )
-                        .await
-                        .is_ok()
-                    {
-                        registered = owner;
-                    }
-                }
-            }
-            tokio::time::sleep(Duration::from_secs(2)).await;
-        }
-    });
-    tokio::spawn(background_collector(connection.clone()));
+    // Registers now and again whenever a StatusNotifierWatcher appears (Plasma starting after
+    // us, panel or shell restarts), driven by NameOwnerChanged instead of polling.
+    tokio::spawn(watch::keep_registered(connection.clone(), TRAY_NAME));
     let (status_tx, mut status_rx) = mpsc::channel(1);
-    tokio::spawn(async move {
-        loop {
-            if status_tx.send(read_status().await).await.is_err() {
-                break;
-            }
-            tokio::time::sleep(Duration::from_secs(10)).await;
-        }
-    });
+    tokio::spawn(background_collector(connection.clone(), status_tx));
+    let mut status = serde_json::Value::Null;
+    // The language may change in the window's Settings: only a changed file rebuilds the menu.
+    let mut language = watch::FileStamp::new(i18n::settings_path());
+    let mut language_tick = tokio::time::interval(Duration::from_secs(2));
+    language_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         tokio::select! {
-            Some((tooltip, connected)) = status_rx.recv() => {
+            Some(current) = status_rx.recv() => {
+                status = current;
+                let (tooltip, connected) = status_text(&status);
                 let mut s = state.lock().await;
                 if s.connected != connected {
                     s.connected = connected;
                     Tray::new_icon(&SignalEmitter::new(&connection, "/StatusNotifierItem")?).await?;
                 }
+                if s.tooltip != tooltip {
+                    s.tooltip = tooltip;
+                    drop(s);
+                    Tray::new_tool_tip(&SignalEmitter::new(&connection, "/StatusNotifierItem")?).await?;
+                }
+            }
+            _ = language_tick.tick() => {
+                if !language.changed() {
+                    continue;
+                }
+                let mut s = state.lock().await;
                 let menu = model::menu();
                 if s.menu != menu {
                     s.menu = menu; s.revision += 1;
                     Menu::layout_updated(&SignalEmitter::new(&connection, "/MenuBar")?, s.revision, 0).await?;
                 }
-                if s.tooltip != tooltip {
-                    s.tooltip = tooltip;
-                    drop(s);
-                    Tray::new_tool_tip(&SignalEmitter::new(&connection, "/StatusNotifierItem")?).await?;
+                if !status.is_null() {
+                    let tooltip = status_text(&status).0;
+                    if s.tooltip != tooltip {
+                        s.tooltip = tooltip;
+                        drop(s);
+                        Tray::new_tool_tip(&SignalEmitter::new(&connection, "/StatusNotifierItem")?).await?;
+                    }
                 }
             }
             Some(action) = rx.recv() => {
@@ -518,7 +578,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                             let mut s = state.lock().await;
                             if i18n::save_language(code).is_err() {
                                 s.tooltip = tr("Could not save the language setting.").into();
+                            } else if !status.is_null() {
+                                s.tooltip = status_text(&status).0;
                             }
+                            language.changed(); // our own write: already applied here
                             s.menu = model::menu(); s.revision += 1;
                             Menu::layout_updated(&SignalEmitter::new(&connection, "/MenuBar")?, s.revision, 0).await?;
                             Tray::new_tool_tip(&SignalEmitter::new(&connection, "/StatusNotifierItem")?).await?;
@@ -559,6 +622,24 @@ mod tests {
         assert_eq!(collector_step(false, true), CollectorStep::Keep);
         assert_eq!(collector_step(true, true), CollectorStep::Stop);
         assert_eq!(collector_step(true, false), CollectorStep::Keep);
+    }
+    #[test]
+    fn collector_snapshots_give_the_same_tooltip() {
+        use serde_json::json;
+        // As `read_status` prints it for the same link.
+        let wifi = json!({"active": true, "iface": "wlan0", "ssid": "Home", "quality": 80, "vpn": {"name": "WireGuard"}});
+        let snapshot = json!({"active": true, "devices": [], "link": {"iface": "wlan0", "is_wireless": true,
+            "ssid": "Home", "quality": 80, "signal_dbm": -50, "vpn": {"name": "WireGuard", "iface": "wg0"}}});
+        assert_eq!(status_text(&snapshot_status(&snapshot).unwrap()), status_text(&wifi));
+        let wired = json!({"active": true, "iface": "eth0", "vpn": null});
+        let snapshot = json!({"active": true, "link": {"iface": "eth0", "is_wireless": false,
+            "ssid": "Ethernet", "quality": null, "vpn": null}});
+        assert_eq!(status_text(&snapshot_status(&snapshot).unwrap()), status_text(&wired));
+        assert_eq!(status_text(&wired).0, "eth0");
+        let off = snapshot_status(&json!({"active": false, "link": null})).unwrap();
+        assert_eq!(status_text(&off), (tr("Not connected").into(), false));
+        assert!(snapshot_status(&json!({"error": "boom"})).is_none());
+        assert_eq!(status_text(&json!({"message": "Status unavailable"})).0, tr("Status unavailable"));
     }
     #[tokio::test]
     async fn menu_events() {

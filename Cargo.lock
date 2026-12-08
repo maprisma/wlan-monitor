@@ -3280,6 +3280,7 @@ dependencies = [
 name = "maprisma-wlan-monitor"
 version = "0.4.3"
 dependencies = [
+ "futures-util",
  "libc",
  "libcosmic",
  "maprisma-kit",
