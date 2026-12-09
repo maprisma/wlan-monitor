@@ -292,7 +292,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     // Left and middle click both open or close the window.
                     Event::Activate { .. } | Event::SecondaryActivate { .. } => Some(Action::Activate),
                     Event::Menu(id) => model::menu().activate(id),
-                    Event::Scroll { .. } => None,
+                    _ => None,
                 };
                 match action {
                     Some(Action::Language(index)) => {
