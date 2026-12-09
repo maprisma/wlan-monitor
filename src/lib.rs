@@ -51,7 +51,6 @@ pub fn mcp_script_path() -> Option<PathBuf> {
 
 pub mod i18n;
 pub mod netmon;
-pub mod skin;
 pub mod stamp;
 
 #[cfg(test)]

@@ -1,12 +1,9 @@
 use maprisma_kit::look::Desktop;
-use maprisma_kit::{AppInfo, corners, look, shot, update, update_ui, window_size};
+use maprisma_kit::{AppInfo, corners, look, shot, skin, update, update_ui, window_size};
 use maprisma_wlan_monitor::i18n::{self, read_pref, tr, trf, write_pref};
 use maprisma_wlan_monitor::netmon::{
     MonitorSort, MonitorView, NetMonFilters, ProtoFilter, ScopeFilter, conn_id, conn_proto,
     connections_markdown, filter_connections, preferred_remote, ssid_sendable, wifi_password_valid,
-};
-use maprisma_wlan_monitor::skin::{
-    SKIN_KEY, SKINS, active_theme, normalize_skin, skin_label, skin_style,
 };
 // WLAN Monitor for COSMIC: a panel applet for the local WLAN. A dim radar while
 // disconnected; green while connected, blue while a VPN is active, with a thin
@@ -755,81 +752,6 @@ fn fill(color: Color, radius: f32) -> theme::Container<'static> {
     })
 }
 
-fn with_alpha(mut color: Color, alpha: f32) -> Color {
-    color.a = alpha;
-    color
-}
-
-fn card_style(skin: &str) -> theme::Container<'static> {
-    let style = skin_style(skin);
-    theme::Container::custom(move |theme: &cosmic::Theme| {
-        let base = Color::from(theme.cosmic().on_bg_color());
-        let (bg, edge, width) = match style {
-            Some(s) => (
-                with_alpha(s.bg_tint, 0.28),
-                with_alpha(s.border_tint, 0.48),
-                s.border_width,
-            ),
-            None => (with_alpha(base, 0.05), with_alpha(base, 0.10), 1.0),
-        };
-        iced_container::Style {
-            background: Some(Background::Color(bg)),
-            border: Border {
-                radius: corners::now().radius.into(),
-                width,
-                color: edge,
-            },
-            ..Default::default()
-        }
-    })
-}
-
-fn sub_card_style(skin: &str) -> theme::Container<'static> {
-    let style = skin_style(skin);
-    theme::Container::custom(move |theme: &cosmic::Theme| {
-        let base = Color::from(theme.cosmic().on_bg_color());
-        let (bg, edge) = match style {
-            Some(s) => (with_alpha(s.bg_tint, 0.22), with_alpha(s.border_tint, 0.40)),
-            None => (with_alpha(base, 0.04), with_alpha(base, 0.12)),
-        };
-        iced_container::Style {
-            background: Some(Background::Color(bg)),
-            border: Border {
-                radius: corners::now().small.into(),
-                width: 1.0,
-                color: edge,
-            },
-            ..Default::default()
-        }
-    })
-}
-
-fn pill_style(skin: &str) -> theme::Container<'static> {
-    let style = skin_style(skin);
-    theme::Container::custom(move |theme: &cosmic::Theme| match style {
-        Some(s) => iced_container::Style {
-            background: Some(Background::Color(with_alpha(s.accent, 0.24))),
-            border: Border {
-                radius: corners::now().pill.into(),
-                width: 1.0,
-                color: with_alpha(s.border_tint, 0.48),
-            },
-            ..Default::default()
-        },
-        None => iced_container::Style {
-            background: Some(Background::Color(with_alpha(
-                Color::from(theme.cosmic().on_bg_color()),
-                0.12,
-            ))),
-            border: Border {
-                radius: corners::now().pill.into(),
-                ..Default::default()
-            },
-            ..Default::default()
-        },
-    })
-}
-
 fn skin_swatch(color: Color) -> Element<'static, Message> {
     container(space::horizontal())
         .width(Length::Fixed(10.0))
@@ -839,8 +761,8 @@ fn skin_swatch(color: Color) -> Element<'static, Message> {
 }
 
 fn new_badge(skin: &str) -> Element<'static, Message> {
-    if skin_style(skin).is_some() {
-        container(accent(tr("NEW"))).padding([2, 6]).class(pill_style(skin)).into()
+    if skin::style(skin).is_some() {
+        container(accent(tr("NEW"))).padding([2, 6]).class(skin::pill(skin)).into()
     } else {
         accent(tr("NEW"))
     }
@@ -1327,8 +1249,8 @@ fn corners_setting() -> String {
 }
 
 fn skin_setting() -> String {
-    normalize_skin(
-        read_pref(SKIN_KEY)
+    skin::normalize(
+        read_pref(skin::KEY)
             .as_ref()
             .and_then(Value::as_str)
             .unwrap_or(""),
@@ -1338,7 +1260,7 @@ fn skin_setting() -> String {
 
 impl<const WINDOW_MODE: bool> Monitor<WINDOW_MODE> {
     fn rebuild_cached_theme(&mut self) {
-        self.cached_theme = active_theme(&self.skin, &self.corners);
+        self.cached_theme = skin::theme(&self.skin, &self.corners);
     }
 
     fn apply_window_theme(&self) -> Task<Message> {
@@ -1410,8 +1332,8 @@ impl<const WINDOW_MODE: bool> Monitor<WINDOW_MODE> {
             save_error_template: tr("The screenshot could not be saved: {0}").to_string(),
             note_error_template: tr("The note could not be saved: {0}").to_string(),
         };
-        let style = if skin_style(&self.skin).is_some() {
-            card_style(&self.skin)
+        let style = if skin::style(&self.skin).is_some() {
+            skin::card(&self.skin)
         } else {
             theme::Container::Card
         };
@@ -2136,7 +2058,7 @@ impl<const WINDOW_MODE: bool> Monitor<WINDOW_MODE> {
                     &[n(&self.stats, "online_count").to_string()],
                 )))
                 .padding([4, 8])
-                .class(pill_style(&self.skin)),
+                .class(skin::pill(&self.skin)),
             );
         }
         // Settings at the header's right end, as in Maprisma Launcher.
@@ -2203,8 +2125,8 @@ impl<const WINDOW_MODE: bool> Monitor<WINDOW_MODE> {
         ]
         .spacing(4)
         .wrap();
-        if skin_style(&self.skin).is_some() {
-            container(tabs).padding(4).class(card_style(&self.skin)).into()
+        if skin::style(&self.skin).is_some() {
+            container(tabs).padding(4).class(skin::card(&self.skin)).into()
         } else {
             tabs.into()
         }
@@ -2251,8 +2173,8 @@ impl<const WINDOW_MODE: bool> Monitor<WINDOW_MODE> {
                 container(block)
                     .padding(12)
                     .width(Length::Fill)
-                    .class(if skin_style(&self.skin).is_some() {
-                        card_style(&self.skin)
+                    .class(if skin::style(&self.skin).is_some() {
+                        skin::card(&self.skin)
                     } else {
                         notice(Tone::Info)
                     })
@@ -2286,8 +2208,8 @@ impl<const WINDOW_MODE: bool> Monitor<WINDOW_MODE> {
                 )
                 .padding(12)
                 .width(Length::Fill)
-                .class(if skin_style(&self.skin).is_some() {
-                    card_style(&self.skin)
+                .class(if skin::style(&self.skin).is_some() {
+                    skin::card(&self.skin)
                 } else {
                     notice(Tone::Warn)
                 })
@@ -2594,8 +2516,8 @@ impl<const WINDOW_MODE: bool> Monitor<WINDOW_MODE> {
                     .on_press(Message::SetViewMode(mode.to_string())),
             );
         }
-        if skin_style(&self.skin).is_some() {
-            container(chips.wrap()).padding(4).class(card_style(&self.skin)).into()
+        if skin::style(&self.skin).is_some() {
+            container(chips.wrap()).padding(4).class(skin::card(&self.skin)).into()
         } else { chips.wrap().into() }
     }
 
@@ -2656,8 +2578,8 @@ impl<const WINDOW_MODE: bool> Monitor<WINDOW_MODE> {
                 )
                 .padding(12)
                 .width(Length::Fill)
-                .class(if skin_style(&self.skin).is_some() {
-                    card_style(&self.skin)
+                .class(if skin::style(&self.skin).is_some() {
+                    skin::card(&self.skin)
                 } else {
                     notice(Tone::Info)
                 }),
@@ -2717,7 +2639,7 @@ impl<const WINDOW_MODE: bool> Monitor<WINDOW_MODE> {
                     .align_y(Alignment::Center),
                 )
                 .padding(12)
-                .class(if skin_style(&self.skin).is_some() { card_style(&self.skin) } else { notice(Tone::Warn) }),
+                .class(if skin::style(&self.skin).is_some() { skin::card(&self.skin) } else { notice(Tone::Warn) }),
             );
         }
         if n(&self.stats, "named_count") == 0.0 && self.devices.len() > 1 && new_count == 0 {
@@ -3076,8 +2998,8 @@ impl<const WINDOW_MODE: bool> Monitor<WINDOW_MODE> {
         }
         if expanded {
             container(block)
-                .class(if skin_style(&self.skin).is_some() {
-                    sub_card_style(&self.skin)
+                .class(if skin::style(&self.skin).is_some() {
+                    skin::sub_card(&self.skin)
                 } else {
                     selected_row()
                 })
@@ -3446,7 +3368,7 @@ impl<const WINDOW_MODE: bool> Monitor<WINDOW_MODE> {
             container(summary_col)
                 .padding(10)
                 .width(Length::Fill)
-                .class(card_style(&self.skin)),
+                .class(skin::card(&self.skin)),
         );
 
         // Search & filter toolbar (shown on Connections and By App views)
@@ -3686,7 +3608,7 @@ impl<const WINDOW_MODE: bool> Monitor<WINDOW_MODE> {
                             container(card)
                                 .padding(10)
                                 .width(Length::Fill)
-                                .class(sub_card_style(&self.skin)),
+                                .class(skin::sub_card(&self.skin)),
                         );
                     }
                     page = page.push(list);
@@ -3703,7 +3625,7 @@ impl<const WINDOW_MODE: bool> Monitor<WINDOW_MODE> {
                         )
                         .padding(10)
                         .width(Length::Fill)
-                        .class(sub_card_style(&self.skin)),
+                        .class(skin::sub_card(&self.skin)),
                     );
                 }
             }
@@ -3869,8 +3791,8 @@ impl<const WINDOW_MODE: bool> Monitor<WINDOW_MODE> {
 
         if expanded {
             container(block)
-                .class(if skin_style(&self.skin).is_some() {
-                    sub_card_style(&self.skin)
+                .class(if skin::style(&self.skin).is_some() {
+                    skin::sub_card(&self.skin)
                 } else {
                     selected_row()
                 })
@@ -4006,7 +3928,7 @@ impl<const WINDOW_MODE: bool> Monitor<WINDOW_MODE> {
             container(ctrl)
                 .padding(10)
                 .width(Length::Fill)
-                .class(card_style(&self.skin)),
+                .class(skin::card(&self.skin)),
         );
 
         // Inline Wi-Fi Password Form (shown when joining a secured network, changing password,
@@ -4115,7 +4037,7 @@ impl<const WINDOW_MODE: bool> Monitor<WINDOW_MODE> {
                     container(row_el)
                         .padding([6, 8])
                         .width(Length::Fill)
-                        .class(sub_card_style(&self.skin)),
+                        .class(skin::sub_card(&self.skin)),
                 );
             }
             page = page.push(list);
@@ -4189,7 +4111,7 @@ impl<const WINDOW_MODE: bool> Monitor<WINDOW_MODE> {
                         container(row_el)
                             .padding([6, 8])
                             .width(Length::Fill)
-                            .class(sub_card_style(&self.skin)),
+                            .class(skin::sub_card(&self.skin)),
                     );
                 }
                 page = page.push(list);
@@ -4224,7 +4146,7 @@ impl<const WINDOW_MODE: bool> Monitor<WINDOW_MODE> {
                     )
                     .padding([6, 8])
                     .width(Length::Fill)
-                    .class(sub_card_style(&self.skin)),
+                    .class(skin::sub_card(&self.skin)),
                 );
             }
         }
@@ -4250,7 +4172,7 @@ impl<const WINDOW_MODE: bool> Monitor<WINDOW_MODE> {
                     )
                     .padding([6, 8])
                     .width(Length::Fill)
-                    .class(sub_card_style(&self.skin)),
+                    .class(skin::sub_card(&self.skin)),
                 );
             }
         }
@@ -4460,7 +4382,7 @@ impl<const WINDOW_MODE: bool> Monitor<WINDOW_MODE> {
         page = page.push(setting(
             tr("App skin"),
             choice(
-                skin_label(&self.skin).to_string(),
+                skin::label(&self.skin, tr).to_string(),
                 self.skin_open,
                 Message::ToggleSkin,
             ),
@@ -4470,13 +4392,13 @@ impl<const WINDOW_MODE: bool> Monitor<WINDOW_MODE> {
         )));
         if self.skin_open {
             let mut list = column![];
-            for skin in SKINS {
+            for skin in skin::SKINS {
                 let label = if self.skin == skin {
-                    format!("✓ {}", skin_label(skin))
+                    format!("✓ {}", skin::label(skin, tr))
                 } else {
-                    skin_label(skin).to_string()
+                    skin::label(skin, tr).to_string()
                 };
-                let content: Element<Message> = if let Some(style) = skin_style(skin) {
+                let content: Element<Message> = if let Some(style) = skin::style(skin) {
                     row![skin_swatch(style.accent), text::body(label)]
                         .spacing(8)
                         .align_y(Alignment::Center)
@@ -5063,9 +4985,9 @@ impl<const WINDOW_MODE: bool> cosmic::Application for Monitor<WINDOW_MODE> {
                 self.chooser = false;
             }
             Message::SetSkin(skin) => {
-                let skin = normalize_skin(&skin);
+                let skin = skin::normalize(&skin);
                 self.setting_error =
-                    write_pref(SKIN_KEY, (skin != "native").then(|| Value::from(skin))).is_err();
+                    write_pref(skin::KEY, (skin != "native").then(|| Value::from(skin))).is_err();
                 self.skin = skin.to_string();
                 self.skin_open = false;
                 self.rebuild_cached_theme();
@@ -5752,7 +5674,7 @@ impl<const WINDOW_MODE: bool> cosmic::Application for Monitor<WINDOW_MODE> {
 
         match self.cached_theme.clone() {
             Some(theme) => {
-                let inner: Element<Message> = if skin_style(&self.skin).is_some() {
+                let inner: Element<Message> = if skin::style(&self.skin).is_some() {
                     let bg = Color::from(theme.cosmic().bg_color());
                     let fg = Color::from(theme.cosmic().on_bg_color());
                     container(self.popup_content())
