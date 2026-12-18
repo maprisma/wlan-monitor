@@ -44,6 +44,12 @@ The collector `scripts/wlan-monitor.py` is the unchanged one from the Omarchy wi
 hidden devices, trusted networks and the FRITZ!Box login are shared with it in
 `~/.config/ubruckhaus-wlan-monitor/`. What it sends and stores is described below.
 
+## Windows
+
+A standalone, portable Windows (x64) desktop & system-tray build lives in `windows_app/` (Rust/`eframe` — no Python runtime required). It displays Wi-Fi status (SSID, signal, band, channel, link speed, local IP, gateway, VPN detection), live download/upload throughput with a 30-sample sparkline, passive LAN neighbor discovery with on-demand **Rescan** (rename, pin, hide, copy IP, open web page), and a live **Network Monitor** tab (TCP/UDP connections with process names and filters).
+
+Download `Maprisma-WLAN-Monitor-Windows-x64.zip` from GitHub Releases, extract it, and run `Maprisma-WLAN-Monitor.exe`.
+
 ## Trusted networks and scanning
 
 Discovery is **passive** on every network by default: the kernel neighbor table, mDNS announcements and single reverse-DNS lookups for devices that are already visible. Nothing sweeps the subnet automatically, so the applet behaves well on hotel, café and office Wi-Fi. The only connections it makes there on its own are single TCP connect checks of the router's web interface (ports 80 and 443) and of web interfaces that devices advertise over mDNS (before a link to them is offered), the router check while a VPN is up (see above), the unauthenticated FRITZ!Box description, and an empty UDP datagram to the router's discard port (at most every 10 s, only through the monitored interface) when the kernel's entry for the router has aged out, so the trusted-network check keeps working when nothing else talks to the router (e.g. all traffic goes through a VPN). **Rescan** runs one full sweep on any network when you ask for it.

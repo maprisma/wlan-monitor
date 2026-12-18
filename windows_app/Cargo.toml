@@ -1,0 +1,38 @@
+[workspace]
+
+[package]
+name = "maprisma-wlan-monitor-win"
+version = "0.5.0"
+edition = "2021"
+license = "MIT"
+description = "Windows desktop and system-tray monitor for Wi-Fi status, LAN devices, and live network connections"
+
+[[bin]]
+name = "Maprisma-WLAN-Monitor"
+path = "src/main.rs"
+
+[dependencies]
+dirs = "5"
+eframe = { version = "0.29", default-features = false, features = ["default_fonts", "glow"] }
+egui = "0.29"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sys-locale = "0.3"
+sysinfo = "0.33"
+
+[target.'cfg(windows)'.dependencies]
+raw-window-handle = "0.6"
+tray-icon = "0.19"
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Dwm",
+    "Win32_System_Threading",
+] }
+
+[target.'cfg(windows)'.build-dependencies]
+winres = "0.1"
+
+[profile.release]
+lto = "thin"
+strip = true
+codegen-units = 1
