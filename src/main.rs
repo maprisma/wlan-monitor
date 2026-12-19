@@ -1110,6 +1110,7 @@ struct Monitor<const WINDOW_MODE: bool = false> {
     shot_key: bool,
     corners: String,
     corners_open: bool,
+    app_skin: String,
     skin: String,
     skin_open: bool,
     cached_theme: Option<cosmic::Theme>,
@@ -1249,13 +1250,7 @@ fn corners_setting() -> String {
 }
 
 fn skin_setting() -> String {
-    skin::normalize(
-        read_pref(skin::KEY)
-            .as_ref()
-            .and_then(Value::as_str)
-            .unwrap_or(""),
-    )
-    .to_string()
+    skin::normalize_app(read_pref(skin::KEY).as_ref().and_then(Value::as_str)).to_string()
 }
 
 impl<const WINDOW_MODE: bool> Monitor<WINDOW_MODE> {
@@ -4382,7 +4377,7 @@ impl<const WINDOW_MODE: bool> Monitor<WINDOW_MODE> {
         page = page.push(setting(
             tr("App skin"),
             choice(
-                skin::label(&self.skin, tr).to_string(),
+                skin::label(&self.app_skin, tr).to_string(),
                 self.skin_open,
                 Message::ToggleSkin,
             ),
@@ -4392,8 +4387,8 @@ impl<const WINDOW_MODE: bool> Monitor<WINDOW_MODE> {
         )));
         if self.skin_open {
             let mut list = column![];
-            for skin in skin::SKINS {
-                let label = if self.skin == skin {
+            for skin in skin::APP_SKINS {
+                let label = if self.app_skin == skin {
                     format!("✓ {}", skin::label(skin, tr))
                 } else {
                     skin::label(skin, tr).to_string()
@@ -4700,12 +4695,15 @@ impl<const WINDOW_MODE: bool> cosmic::Application for Monitor<WINDOW_MODE> {
         let mut core = core;
         look::solid(&mut core);
         let update_app = update_app_for(window_mode);
+        let app_skin = skin_setting();
+        let resolved_skin = skin::resolve_app_skin(Some(&app_skin)).to_string();
         let mut app = Self {
             core,
             window_mode,
             shot_key: shot_key_setting(),
             corners: corners_setting(),
-            skin: skin_setting(),
+            app_skin,
+            skin: resolved_skin,
             update: UpdateState::load(update_app),
             ..Default::default()
         };
@@ -4985,10 +4983,12 @@ impl<const WINDOW_MODE: bool> cosmic::Application for Monitor<WINDOW_MODE> {
                 self.chooser = false;
             }
             Message::SetSkin(skin) => {
-                let skin = skin::normalize(&skin);
+                let app_skin = skin::normalize_app(Some(&skin));
                 self.setting_error =
-                    write_pref(skin::KEY, (skin != "native").then(|| Value::from(skin))).is_err();
-                self.skin = skin.to_string();
+                    write_pref(skin::KEY, (app_skin != skin::FOLLOW).then(|| Value::from(app_skin)))
+                        .is_err();
+                self.app_skin = app_skin.to_string();
+                self.skin = skin::resolve_app_skin(Some(app_skin)).to_string();
                 self.skin_open = false;
                 self.rebuild_cached_theme();
                 if self.window_mode {
@@ -5022,7 +5022,9 @@ impl<const WINDOW_MODE: bool> cosmic::Application for Monitor<WINDOW_MODE> {
                 // Settings changed in another interface (window, applet) take effect here too.
                 self.shot_key = shot_key_setting();
                 let corners = corners_setting();
-                let skin = skin_setting();
+                let app_skin = skin_setting();
+                self.app_skin = app_skin;
+                let skin = skin::resolve_app_skin(Some(&self.app_skin)).to_string();
                 let restyle = corners != self.corners || skin != self.skin;
                 if corners != self.corners {
                     corners::set_current(&corners);
@@ -5127,7 +5129,12 @@ impl<const WINDOW_MODE: bool> cosmic::Application for Monitor<WINDOW_MODE> {
                 return look::refresh_task(Message::LookRefreshed);
             }
             Message::LookRefreshed(changed) => {
-                if changed {
+                let skin = skin::resolve_app_skin(Some(&self.app_skin)).to_string();
+                let skin_changed = skin != self.skin;
+                if skin_changed {
+                    self.skin = skin;
+                }
+                if changed || skin_changed {
                     self.rebuild_cached_theme();
                     return self.apply_window_theme();
                 }
