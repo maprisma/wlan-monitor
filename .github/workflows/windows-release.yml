@@ -15,6 +15,35 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Verify version parity
+        shell: pwsh
+        run: |
+          $versions = [ordered]@{}
+          if (Test-Path flutter_app/pubspec.yaml) {
+            $m = Select-String -Path flutter_app/pubspec.yaml -Pattern '^version:\s*([^\s+#]+)' | Select-Object -First 1
+            if ($m) { $versions['flutter_app/pubspec.yaml'] = $m.Matches[0].Groups[1].Value }
+            Get-ChildItem -Path packages -Filter pubspec.yaml -Recurse -ErrorAction SilentlyContinue | Where-Object { $_.Directory.Name -like '*_core' } | ForEach-Object {
+              $cm = Select-String -Path $_.FullName -Pattern '^version:\s*([^\s+#]+)' | Select-Object -First 1
+              if ($cm) { $versions[$_.FullName] = $cm.Matches[0].Groups[1].Value }
+            }
+          }
+          foreach ($toml in @('Cargo.toml','windows_app/Cargo.toml','bar/Cargo.toml','engine/Cargo.toml')) {
+            if (Test-Path $toml) {
+              $inPkg = $false
+              foreach ($line in Get-Content $toml) {
+                if ($line -match '^\s*\[([^\]]+)\]\s*$') { $inPkg = ($Matches[1].Trim() -eq 'package'); continue }
+                if ($inPkg -and $line -match '^\s*version\s*=\s*"([^"]+)"') { $versions[$toml] = $Matches[1]; break }
+              }
+            }
+          }
+          $unique = @($versions.Values | Select-Object -Unique)
+          $versions.GetEnumerator() | ForEach-Object { Write-Host "$($_.Key) = $($_.Value)" }
+          if ($unique.Count -ne 1) { throw "Version mismatch across manifests: $($unique -join ', ')" }
+          if ($env:GITHUB_REF -like 'refs/tags/v*') {
+            $tagVer = $env:GITHUB_REF.Substring('refs/tags/v'.Length)
+            if ($tagVer -ne $unique[0]) { throw "Tag v$tagVer does not match manifest version $($unique[0])" }
+          }
+
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
