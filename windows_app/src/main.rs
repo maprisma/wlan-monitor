@@ -4,6 +4,8 @@ mod collector;
 mod i18n;
 mod model;
 mod tray;
+#[cfg(windows)]
+mod tray_theme;
 mod ui;
 
 use std::sync::{Arc, Mutex};
@@ -17,6 +19,8 @@ use crate::tray::{render_wifi_rgba, TrayVisualState};
 use crate::ui::WlanMonitorApp;
 
 fn main() -> eframe::Result<()> {
+    #[cfg(windows)]
+    tray_theme::follow_windows();
     let config = Config::load();
     set_language(&config.language);
 
