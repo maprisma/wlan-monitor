@@ -2,7 +2,7 @@
 
 [package]
 name = "maprisma-wlan-monitor-win"
-version = "0.5.1"
+version = "0.5.2"
 edition = "2021"
 license = "MIT"
 description = "Windows desktop and system-tray monitor for Wi-Fi status, LAN devices, and live network connections"
