@@ -117,5 +117,10 @@
   "{0} connections": "{0} połączeń",
   "{0} external": "{0} zewnętrzne",
   "{0} listening": "{0} nasłuch",
-  "{0} total": "{0} łącznie"
+  "{0} total": "{0} łącznie",
+  "Permanent tray icon": "Stała ikona w zasobniku",
+  "Keep the app icon in the system tray when the window is closed.": "Zachowaj ikonę aplikacji w zasobniku systemowym po zamknięciu okna.",
+  "Autostart as tray icon": "Autostart jako ikona w zasobniku",
+  "Start silently in the system tray when signing in to Windows.": "Uruchamiaj w tle w zasobniku systemowym po zalogowaniu do systemu Windows.",
+  "Could not update the tray setting.": "Nie udało się zaktualizować ustawienia zasobnika."
 }

@@ -4,6 +4,7 @@ mod collector;
 mod i18n;
 mod model;
 mod tray;
+mod tray_autostart;
 #[cfg(windows)]
 mod tray_theme;
 mod ui;
@@ -21,6 +22,10 @@ use crate::ui::WlanMonitorApp;
 fn main() -> eframe::Result<()> {
     #[cfg(windows)]
     tray_theme::follow_windows();
+    let start_in_tray = std::env::args().any(|a| a == "--tray");
+    if tray_autostart::activate_existing_instance("wlan-monitor", start_in_tray) {
+        return Ok(());
+    }
     let config = Config::load();
     set_language(&config.language);
 
@@ -29,6 +34,7 @@ fn main() -> eframe::Result<()> {
             .with_title("Maprisma WLAN Monitor")
             .with_inner_size([520.0, 680.0])
             .with_min_inner_size([400.0, 460.0])
+            .with_visible(!start_in_tray)
             .with_icon(Arc::new(IconData {
                 rgba: render_wifi_rgba(TrayVisualState::Good),
                 width: 32,
@@ -50,7 +56,13 @@ fn main() -> eframe::Result<()> {
                 shared,
                 Box::new(move || ctx.request_repaint()),
             );
-            Ok(Box::new(WlanMonitorApp::new(cc, config, shared_for_app, collector)))
+            Ok(Box::new(WlanMonitorApp::new(
+                cc,
+                config,
+                shared_for_app,
+                collector,
+                start_in_tray,
+            )))
         }),
     )
 }

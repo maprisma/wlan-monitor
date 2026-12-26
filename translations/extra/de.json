@@ -117,5 +117,10 @@
   "{0} connections": "{0} Verbindungen",
   "{0} external": "{0} extern",
   "{0} listening": "{0} lauschend",
-  "{0} total": "{0} gesamt"
+  "{0} total": "{0} gesamt",
+  "Permanent tray icon": "Dauerhaftes Infobereich-Symbol",
+  "Keep the app icon in the system tray when the window is closed.": "App-Symbol beim Schließen des Fensters im Infobereich behalten.",
+  "Autostart as tray icon": "Autostart als Infobereich-Symbol",
+  "Start silently in the system tray when signing in to Windows.": "Bei der Windows-Anmeldung direkt minimiert im Infobereich starten.",
+  "Could not update the tray setting.": "Infobereich-Einstellung konnte nicht geändert werden."
 }

@@ -78,6 +78,10 @@ pub struct DeviceMeta {
     pub hidden: bool,
 }
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
@@ -85,6 +89,8 @@ pub struct Config {
     pub refresh_interval: u64,
     pub skin: String,
     pub device_meta: HashMap<String, DeviceMeta>,
+    #[serde(default = "default_true")]
+    pub permanent_tray: bool,
 }
 
 impl Default for Config {
@@ -94,6 +100,7 @@ impl Default for Config {
             refresh_interval: 10,
             skin: "native".to_string(),
             device_meta: HashMap::new(),
+            permanent_tray: true,
         }
     }
 }

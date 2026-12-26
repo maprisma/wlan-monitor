@@ -117,5 +117,10 @@
   "{0} connections": "{0} connexions",
   "{0} external": "{0} externes",
   "{0} listening": "{0} en écoute",
-  "{0} total": "{0} au total"
+  "{0} total": "{0} au total",
+  "Permanent tray icon": "Icône permanente dans la barre d’état",
+  "Keep the app icon in the system tray when the window is closed.": "Conserver l’icône dans la zone de notification à la fermeture de la fenêtre.",
+  "Autostart as tray icon": "Démarrage automatique en barre d’état",
+  "Start silently in the system tray when signing in to Windows.": "Démarrer discrètement dans la zone de notification à l’ouverture de session Windows.",
+  "Could not update the tray setting.": "Impossible de mettre à jour le paramètre de la barre d’état."
 }

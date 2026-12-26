@@ -117,5 +117,10 @@
   "{0} connections": "{0} connessioni",
   "{0} external": "{0} esterne",
   "{0} listening": "{0} in ascolto",
-  "{0} total": "{0} totali"
+  "{0} total": "{0} totali",
+  "Permanent tray icon": "Icona permanente nell’area di notifica",
+  "Keep the app icon in the system tray when the window is closed.": "Mantieni l’icona dell’app nell’area di notifica alla chiusura della finestra.",
+  "Autostart as tray icon": "Avvio automatico come icona di sistema",
+  "Start silently in the system tray when signing in to Windows.": "Avvia silenziosamente nell’area di notifica all’accesso a Windows.",
+  "Could not update the tray setting.": "Impossibile aggiornare l’impostazione dell’area di notifica."
 }
