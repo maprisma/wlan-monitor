@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -7,7 +8,7 @@ use crate::collector::{open_network_settings, open_url, CollectorCmd, CollectorH
 use crate::i18n::{set_language, system_language_name, tr, trf, LANGUAGES};
 use crate::model::{format_rate, Config, DeviceMeta, LanDevice, Snapshot, APP_VERSION};
 use crate::tray::{AppTray, TrayAction, TrayVisualState};
-use crate::tray_autostart::{has_run_entry, is_autostart_enabled, poll_show_requested, set_autostart_enabled};
+use crate::tray_autostart::{has_run_entry, is_autostart_enabled, poll_show_requested, set_autostart_enabled, start_instance_wakeup_thread};
 
 const RUN_VALUE: &str = "Maprisma WLAN Monitor";
 
@@ -52,6 +53,7 @@ pub struct WlanMonitorApp {
     window_visible: bool,
     hide_pending_frames: u8,
     allow_close: bool,
+    quit_flag: Arc<AtomicBool>,
     autostart_in_tray: bool,
     tray_error: Option<String>,
 }
@@ -66,6 +68,42 @@ impl WlanMonitorApp {
     ) -> Self {
         apply_visuals(&cc.egui_ctx);
         enable_dark_titlebar(cc);
+
+        let quit_flag = Arc::new(AtomicBool::new(false));
+        #[cfg(windows)]
+        let hwnd: isize = {
+            use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+            cc.window_handle()
+                .ok()
+                .and_then(|h| match h.as_raw() {
+                    RawWindowHandle::Win32(w) => Some(w.hwnd.get() as isize),
+                    _ => None,
+                })
+                .unwrap_or(0)
+        };
+        #[cfg(not(windows))]
+        let hwnd: isize = 0;
+
+        let tx_bg = collector.tx.clone();
+        let shared_bg = Arc::clone(&shared);
+        let bg_dispatch: Arc<dyn Fn(TrayAction) + Send + Sync> = Arc::new(move |act| match act {
+            TrayAction::Rescan => {
+                let _ = tx_bg.send(CollectorCmd::Rescan);
+            }
+            TrayAction::OpenRouter => {
+                if let Some(gw) = shared_bg
+                    .lock()
+                    .ok()
+                    .and_then(|g| g.as_ref().and_then(|s| s.connection.gateway_ip.clone()))
+                {
+                    open_url(&format!("http://{gw}"));
+                }
+            }
+            _ => {}
+        });
+        AppTray::register_window(hwnd, cc.egui_ctx.clone(), Arc::clone(&quit_flag), bg_dispatch);
+        start_instance_wakeup_thread(hwnd, cc.egui_ctx.clone());
+
         let autostart_in_tray = is_autostart_enabled(RUN_VALUE);
         if autostart_in_tray && !config.permanent_tray {
             config.permanent_tray = true;
@@ -97,6 +135,7 @@ impl WlanMonitorApp {
             window_visible,
             hide_pending_frames: if window_visible { 0 } else { 2 },
             allow_close: false,
+            quit_flag,
             autostart_in_tray,
             tray_error: None,
         }
@@ -115,6 +154,14 @@ impl WlanMonitorApp {
         let actions = self.tray.as_ref().map(|t| t.poll_actions()).unwrap_or_default();
         for action in actions {
             match action {
+                TrayAction::OpenWindow => {
+                    self.hide_pending_frames = 0;
+                    self.window_visible = true;
+                    ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
+                    ctx.send_viewport_cmd(ViewportCommand::Visible(true));
+                    ctx.send_viewport_cmd(ViewportCommand::Focus);
+                    let _ = self.collector.tx.send(CollectorCmd::SetWindowVisible(true));
+                }
                 TrayAction::ToggleWindow => {
                     self.hide_pending_frames = 0;
                     self.window_visible = !self.window_visible;
@@ -140,6 +187,7 @@ impl WlanMonitorApp {
                 }
                 TrayAction::Quit => {
                     self.allow_close = true;
+                    self.quit_flag.store(true, Ordering::SeqCst);
                     ctx.send_viewport_cmd(ViewportCommand::Close);
                 }
             }
@@ -178,15 +226,8 @@ impl WlanMonitorApp {
 
 impl eframe::App for WlanMonitorApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        if self.hide_pending_frames > 0 {
-            self.hide_pending_frames -= 1;
-            if !self.window_visible {
-                ctx.send_viewport_cmd(ViewportCommand::Visible(false));
-                if self.hide_pending_frames > 0 {
-                    ctx.request_repaint();
-                }
-            }
-        }
+        let snap = self.shared.lock().ok().and_then(|g| g.clone());
+        self.handle_tray(ctx, snap.as_ref());
 
         if poll_show_requested() {
             self.hide_pending_frames = 0;
@@ -197,8 +238,19 @@ impl eframe::App for WlanMonitorApp {
             let _ = self.collector.tx.send(CollectorCmd::SetWindowVisible(true));
         }
 
+        if self.hide_pending_frames > 0 {
+            self.hide_pending_frames -= 1;
+            if !self.window_visible {
+                ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+                if self.hide_pending_frames > 0 {
+                    ctx.request_repaint();
+                }
+            }
+        }
+
         if ctx.input(|i| i.viewport().close_requested())
             && !self.allow_close
+            && !self.quit_flag.load(Ordering::SeqCst)
             && self.config.permanent_tray
             && self.tray.is_some()
         {
@@ -211,8 +263,6 @@ impl eframe::App for WlanMonitorApp {
                 .send(CollectorCmd::SetWindowVisible(false));
         }
 
-        let snap = self.shared.lock().ok().and_then(|g| g.clone());
-        self.handle_tray(ctx, snap.as_ref());
         ctx.request_repaint_after(Duration::from_millis(250));
 
         egui::CentralPanel::default()
