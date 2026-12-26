@@ -69,10 +69,40 @@ jobs:
           $hash = (Get-FileHash -Algorithm SHA256 $out).Hash.ToLowerInvariant()
           "$hash  $out" | Set-Content -NoNewline -Path "$out.sha256"
 
+      - name: Ensure Inno Setup 6.3+
+        shell: pwsh
+        run: |
+          $iscc = Get-Command iscc -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source
+          if (-not $iscc) {
+            foreach ($p in @("${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe", "$env:ProgramFiles\Inno Setup 6\ISCC.exe")) {
+              if (Test-Path $p) { $iscc = $p; break }
+            }
+          }
+          $needInno = -not $iscc
+          if (-not $needInno) {
+            $probeIss = Join-Path $env:TEMP "inno-probe-$([guid]::NewGuid()).iss"
+            try {
+              Set-Content -LiteralPath $probeIss -Value "[Setup]`nAppName=p`nAppVersion=1.0`nDefaultDirName={autopf}\p`nArchitecturesAllowed=x64compatible`nOutput=no" -Encoding ASCII
+              & $iscc /Qp $probeIss *> $null
+              $needInno = ($LASTEXITCODE -ne 0)
+            } finally {
+              Remove-Item -LiteralPath $probeIss -ErrorAction SilentlyContinue
+            }
+          }
+          if ($needInno) {
+            choco install innosetup -y --no-progress --force
+          }
+
+      - name: Build Windows installer
+        shell: pwsh
+        run: .\packaging\windows\build-installer.ps1 -SourceDir windows_stage
+
       - uses: actions/upload-artifact@v4
         with:
           name: Maprisma-WLAN-Monitor-Windows-x64
           path: |
+            Maprisma-WLAN-Monitor-Setup-Windows-x64.exe
+            Maprisma-WLAN-Monitor-Setup-Windows-x64.exe.sha256
             Maprisma-WLAN-Monitor-Windows-x64.zip
             Maprisma-WLAN-Monitor-Windows-x64.zip.sha256
 
@@ -83,7 +113,13 @@ jobs:
         shell: pwsh
         run: |
           $tag = "${{ github.ref_name }}"
-          gh release upload $tag Maprisma-WLAN-Monitor-Windows-x64.zip Maprisma-WLAN-Monitor-Windows-x64.zip.sha256 --clobber 2>$null
+          $files = @(
+            "Maprisma-WLAN-Monitor-Setup-Windows-x64.exe",
+            "Maprisma-WLAN-Monitor-Setup-Windows-x64.exe.sha256",
+            "Maprisma-WLAN-Monitor-Windows-x64.zip",
+            "Maprisma-WLAN-Monitor-Windows-x64.zip.sha256"
+          )
+          gh release upload $tag @files --clobber 2>$null
           if ($LASTEXITCODE -ne 0) {
-            gh release create $tag Maprisma-WLAN-Monitor-Windows-x64.zip Maprisma-WLAN-Monitor-Windows-x64.zip.sha256 --title "Maprisma WLAN Monitor $tag" --generate-notes
+            gh release create $tag @files --title "Maprisma WLAN Monitor $tag" --generate-notes
           }
