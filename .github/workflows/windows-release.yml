@@ -49,6 +49,15 @@ jobs:
         with:
           targets: x86_64-pc-windows-msvc
 
+      - name: Test pinned Windows updater
+        working-directory: windows_app
+        shell: pwsh
+        run: |
+          $metadata = cargo metadata --format-version 1 --locked --filter-platform x86_64-pc-windows-msvc | ConvertFrom-Json -AsHashtable
+          $kit = $metadata.packages | Where-Object { $_.name -eq 'maprisma-windows-update' }
+          if (-not $kit.manifest_path) { throw 'Windows updater not found' }
+          cargo test --locked --manifest-path $kit.manifest_path
+
       - name: Run Windows crate tests
         working-directory: windows_app
         run: cargo test --locked
@@ -96,6 +105,20 @@ jobs:
       - name: Build Windows installer
         shell: pwsh
         run: .\packaging\windows\build-installer.ps1 -SourceDir windows_stage
+
+      - name: Verify installation and uninstall on Windows
+        shell: pwsh
+        run: |
+          $setup = (Resolve-Path '.\Maprisma-WLAN-Monitor-Setup-Windows-x64.exe').Path
+          $exe = 'Maprisma-WLAN-Monitor.exe'
+          $dir = Join-Path $env:RUNNER_TEMP 'Maprisma-install-test'
+          $install = Start-Process -FilePath $setup -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR=`"$dir`"" -PassThru -Wait
+          if ($install.ExitCode -ne 0) { throw "Setup failed ($($install.ExitCode))" }
+          $actual = Get-FileHash (Join-Path $dir $exe)
+          $expected = Get-FileHash (Join-Path 'windows_stage' $exe)
+          if ($actual.Hash -ne $expected.Hash) { throw 'Installed binary mismatch' }
+          $remove = Start-Process -FilePath (Join-Path $dir 'unins000.exe') -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -PassThru -Wait
+          if ($remove.ExitCode -ne 0 -or (Test-Path (Join-Path $dir $exe))) { throw 'Uninstall failed' }
 
       - uses: actions/upload-artifact@v4
         with:

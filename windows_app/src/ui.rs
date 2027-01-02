@@ -53,6 +53,7 @@ pub struct WlanMonitorApp {
     window_visible: bool,
     hide_pending_frames: u8,
     allow_close: bool,
+    updater: maprisma_windows_update::Updater,
     quit_flag: Arc<AtomicBool>,
     autostart_in_tray: bool,
     tray_error: Option<String>,
@@ -135,6 +136,10 @@ impl WlanMonitorApp {
             window_visible,
             hide_pending_frames: if window_visible { 0 } else { 2 },
             allow_close: false,
+            updater: maprisma_windows_update::Updater::new(
+                maprisma_windows_update::App::Wlan,
+                env!("CARGO_PKG_VERSION"),
+            ),
             quit_flag,
             autostart_in_tray,
             tray_error: None,
@@ -269,6 +274,17 @@ impl eframe::App for WlanMonitorApp {
             .frame(Frame::none().fill(BG).inner_margin(Margin::same(16.0)))
             .show(ctx, |ui| {
                 self.draw_header(ui, snap.as_ref());
+                let language = if self.config.language == "system" {
+                    crate::i18n::detect_system_code()
+                } else {
+                    self.config.language.as_str()
+                };
+                if self.updater.show(ui, self.tab == Tab::Settings, language) {
+                    self.allow_close = true;
+                    self.quit_flag.store(true, Ordering::SeqCst);
+                    ctx.send_viewport_cmd(ViewportCommand::Close);
+                    return;
+                }
                 ui.add_space(10.0);
 
                 ui.horizontal(|ui| {
