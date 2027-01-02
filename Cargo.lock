@@ -3193,8 +3193,8 @@ dependencies = [
 
 [[package]]
 name = "maprisma-kit"
-version = "0.6.1"
-source = "git+https://github.com/maprisma/maprisma-kit-rs?tag=v0.6.1#c039845025c22c3e0e8caa3fe27e8f2c0acabb77"
+version = "0.6.3"
+source = "git+https://github.com/maprisma/maprisma-kit-rs?tag=v0.6.3#beef6db91868390be9f235ea0e1258039b0530a5"
 dependencies = [
  "libc",
  "libcosmic",
@@ -3207,8 +3207,8 @@ dependencies = [
 
 [[package]]
 name = "maprisma-kit-tray"
-version = "0.6.1"
-source = "git+https://github.com/maprisma/maprisma-kit-rs?tag=v0.6.1#c039845025c22c3e0e8caa3fe27e8f2c0acabb77"
+version = "0.6.3"
+source = "git+https://github.com/maprisma/maprisma-kit-rs?tag=v0.6.3#beef6db91868390be9f235ea0e1258039b0530a5"
 dependencies = [
  "futures-util",
  "maprisma-kit",
@@ -3218,7 +3218,7 @@ dependencies = [
 
 [[package]]
 name = "maprisma-wlan-monitor"
-version = "0.5.4"
+version = "0.5.5"
 dependencies = [
  "libc",
  "libcosmic",

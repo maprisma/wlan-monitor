@@ -178,6 +178,10 @@ fn toggle_window() {
 }
 
 fn main() -> cosmic::iced::Result {
+    if std::env::args_os().nth(1).is_some_and(|arg| arg == "--version" || arg == "-V") {
+        println!("{} {}", env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
     if std::env::args().any(|arg| arg == "--mcp") {
         if let Some(script) = maprisma_wlan_monitor::mcp_script_path() {
             // Read-only unless the user passes --allow-changes as well (see README).
@@ -5556,7 +5560,7 @@ impl<const WINDOW_MODE: bool> cosmic::Application for Monitor<WINDOW_MODE> {
                 }
                 update_ui::UpdateMsg::UpdateViaSettings => {
                     self.update.menu_open = false;
-                    if let Err(err) = update::launch_settings_update(self.update_app().id) {
+                    if let Err(err) = update::launch_settings_update_for(self.update_app(), &self.update.status) {
                         self.update.progress = Some(update::Progress::Failed(err.to_string()));
                     }
                 }
@@ -5786,7 +5790,7 @@ fn wifi_settings_command(
     match desktop {
         Desktop::Cosmic => Some(COSMIC),
         Desktop::Kde => Some(KDE),
-        Desktop::Hyprland | Desktop::Other => [OMARCHY, NM, KDE, COSMIC]
+        Desktop::Hyprland | Desktop::Gnome | Desktop::Other => [OMARCHY, NM, KDE, COSMIC]
             .into_iter()
             .find(|argv| installed(argv[0])),
     }
